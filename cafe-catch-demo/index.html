@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>新人バリスタ修業中！</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; touch-action: none; }
+    body {
+      margin: 0; padding: 10px;
+      background: #2b1d14;
+      font-family: 'Hiragino Kaku Gothic ProN', 'Helvetica Neue', sans-serif;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      min-height: 100vh; color: #fff3e6;
+    }
+    h1 { font-size: 1.05rem; margin: 0 0 8px; color: #ffcf7a; text-shadow: 0 0 10px rgba(255,207,122,.5); }
+    #game-container {
+      position: relative; width: 100%; max-width: 380px;
+      border-radius: 18px; overflow: hidden;
+      box-shadow: 0 10px 34px rgba(0,0,0,.6), inset 0 0 0 2px rgba(255,207,122,.3);
+      background: #3a2a1c;
+    }
+    canvas { display: block; width: 100%; height: auto; cursor: pointer; touch-action: none; }
+    .notes { max-width: 380px; margin-top: 10px; font-size: .78rem; color: #cbb59e; text-align: center; line-height: 1.6; }
+    .cta { max-width: 380px; margin-top: 14px; padding: 12px 16px; background: #3a2a1c; border: 1px dashed #ffcf7a; border-radius: 12px; font-size: .8rem; color: #f0e2d2; text-align: center; line-height: 1.7; }
+    .cta b { color: #ffcf7a; }
+  </style>
+</head>
+<body>
+
+  <h1>☕ 新人バリスタ修業中！ ☕</h1>
+
+  <div id="game-container">
+    <canvas id="cv" tabindex="0"></canvas>
+  </div>
+
+  <div class="notes">左右にドラッグしてコーヒー豆をキャッチ。クレームとCLOSED看板は避けよう。</div>
+
+  <div class="cta">
+    これは<b>企業イベント・展示会向けサンプル</b>です。ロゴ・キャラ・配色を<b>御社仕様に差し替え可能</b>。<br>
+    展示会ブースや採用イベントで、説明ゼロで盛り上がる体験ゲームを作ります。
+  </div>
+
+<script>
+(() => {
+  const W = 360, H = 640;
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  cv.width = W; cv.height = H;
+
+  const C = { gold: '#ffcf7a', bad: '#ff6b5c', good: '#9fe88a', cream: '#fff3e6', brown: '#6b4226' };
+
+  // --- サウンド(Web Audio、効果音ファイル無し) ---
+  const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  function runAudio(fn) {
+    if (audioCtx.state === 'suspended') { audioCtx.resume().then(fn).catch(fn); } else { fn(); }
+  }
+  function playCatchGood(pitch) {
+    runAudio(() => {
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator(); const g = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(520 + pitch, now); osc.frequency.exponentialRampToValueAtTime(880 + pitch, now + 0.09);
+      g.gain.setValueAtTime(0.22, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      osc.connect(g); g.connect(audioCtx.destination); osc.start(now); osc.stop(now + 0.12);
+    });
+  }
+  function playCatchGolden() {
+    runAudio(() => {
+      const now = audioCtx.currentTime;
+      [0, 1, 2].forEach(i => {
+        const osc = audioCtx.createOscillator(); const g = audioCtx.createGain();
+        osc.type = 'sine'; osc.frequency.setValueAtTime(700 + i * 220, now + i * 0.04);
+        g.gain.setValueAtTime(0.22, now + i * 0.04); g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.04 + 0.12);
+        osc.connect(g); g.connect(audioCtx.destination); osc.start(now + i * 0.04); osc.stop(now + i * 0.04 + 0.12);
+      });
+    });
+  }
+  function playBad() {
+    runAudio(() => {
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator(); const g = audioCtx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(220, now); osc.frequency.linearRampToValueAtTime(70, now + 0.35);
+      g.gain.setValueAtTime(0.32, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+      osc.connect(g); g.connect(audioCtx.destination); osc.start(now); osc.stop(now + 0.35);
+    });
+  }
+  function playGameOver(win) {
+    runAudio(() => {
+      const now = audioCtx.currentTime;
+      const notes = win ? [523, 659, 784, 1047] : [392, 349, 294, 220];
+      notes.forEach((f, i) => {
+        const osc = audioCtx.createOscillator(); const g = audioCtx.createGain();
+        osc.type = 'triangle'; osc.frequency.setValueAtTime(f, now + i * 0.11);
+        g.gain.setValueAtTime(0.22, now + i * 0.11); g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.11 + 0.2);
+        osc.connect(g); g.connect(audioCtx.destination); osc.start(now + i * 0.11); osc.stop(now + i * 0.11 + 0.22);
+      });
+    });
+  }
+
+  // --- ゲーム状態 ---
+  const ROUND_TIME = 30;
+  const LIVES_MAX = 3;
+
+  let state = 'title'; // title, play, over
+  let frame = 0;
+  let timeLeft = ROUND_TIME;
+  let score = 0, combo = 0, lives = LIVES_MAX;
+  let bestScore = 0;
+  try { bestScore = parseFloat(localStorage.getItem('cafeCatchBest') || '0') || 0; } catch (e) {}
+
+  let player = { x: W / 2, y: 568, r: 24 };
+  let items = [], particles = [], floaters = [];
+  let spawnCounter = 30;
+  let shakeT = 0, flashT = 0, flashColor = '#fff';
+
+  const rand = (a, b) => a + Math.random() * (b - a);
+
+  function resetGame() {
+    score = 0; combo = 0; lives = LIVES_MAX; frame = 0; timeLeft = ROUND_TIME;
+    items = []; particles = []; floaters = [];
+    spawnCounter = 30; shakeT = 0; flashT = 0;
+    player.x = W / 2;
+  }
+
+  function endGame() {
+    state = 'over';
+    if (score > bestScore) {
+      bestScore = score;
+      try { localStorage.setItem('cafeCatchBest', String(bestScore)); } catch (e) {}
+    }
+    playGameOver(score >= 900);
+  }
+
+  function calcRank(s) {
+    if (s >= 1500) return { letter: 'S', color: C.gold };
+    if (s >= 950) return { letter: 'A', color: '#9fd2ee' };
+    if (s >= 550) return { letter: 'B', color: C.good };
+    if (s >= 250) return { letter: 'C', color: '#ffb37a' };
+    return { letter: 'D', color: C.bad };
+  }
+
+  function spawnItem() {
+    const elapsed = frame / 60;
+    const roll = Math.random();
+    let type = 'bean';
+    if (roll < 0.1) type = 'golden';
+    else if (roll < 0.1 + 0.22) type = 'bad';
+    const vy = Math.min(5.2, 2.2 + elapsed * 0.1);
+    items.push({ x: rand(30, W - 30), y: -20, vy, r: type === 'golden' ? 20 : 17, type, caught: false });
+  }
+
+  function spawnParticles(x, y, color) {
+    for (let i = 0; i < 12; i++) {
+      const a = rand(0, Math.PI * 2), sp = rand(1.2, 3.6);
+      particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, alpha: 1, color, r: rand(2, 4) });
+    }
+  }
+  function spawnFloater(x, y, text, color) { floaters.push({ x, y, text, color, alpha: 1 }); }
+
+  function toCanvasXY(e) {
+    const r = cv.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) };
+  }
+  let dragging = false;
+  cv.addEventListener('pointerdown', e => {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    if (state === 'title' || state === 'over') { state = 'play'; resetGame(); return; }
+    dragging = true;
+    player.x = toCanvasXY(e).x;
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!dragging || state !== 'play') return;
+    player.x = Math.max(player.r + 6, Math.min(W - player.r - 6, toCanvasXY(e).x));
+  });
+  function endDrag() { dragging = false; }
+  cv.addEventListener('pointerup', endDrag);
+  cv.addEventListener('pointercancel', endDrag);
+
+  // --- 更新 ---
+  function update() {
+    frame++;
+    timeLeft -= 1 / 60;
+    if (timeLeft <= 0) { timeLeft = 0; endGame(); return; }
+
+    spawnCounter--;
+    if (spawnCounter <= 0) {
+      spawnItem();
+      spawnCounter = Math.max(20, 46 - (frame / 60) * 0.7);
+    }
+
+    for (const it of items) {
+      if (it.caught) continue;
+      it.y += it.vy;
+      if (!it.caught && Math.abs(it.x - player.x) < player.r + it.r - 6 && it.y + it.r >= player.y - player.r) {
+        it.caught = true;
+        if (it.type === 'bad') {
+          lives--; combo = 0; shakeT = 10; flashT = 5; flashColor = 'rgba(255,90,80,0.4)';
+          spawnFloater(it.x, it.y, 'クレーム!', C.bad);
+          spawnParticles(it.x, it.y, C.bad);
+          playBad();
+          if (lives <= 0) { items = items.filter(x => !x.caught); endGame(); return; }
+        } else {
+          combo++;
+          const mult = 1 + Math.floor(combo / 5) * 0.5;
+          const base = it.type === 'golden' ? 80 : 10;
+          const gained = Math.round(base * mult);
+          score += gained;
+          spawnFloater(it.x, it.y, `+${gained}`, it.type === 'golden' ? C.gold : C.good);
+          spawnParticles(it.x, it.y, it.type === 'golden' ? C.gold : C.brown);
+          if (it.type === 'golden') playCatchGolden(); else playCatchGood(Math.min(combo * 6, 200));
+        }
+      }
+    }
+    items = items.filter(it => !it.caught && it.y < H + 30);
+
+    for (const p of particles) { p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.alpha -= 0.04; }
+    particles = particles.filter(p => p.alpha > 0);
+    for (const f of floaters) { f.y -= 0.8; f.alpha -= 0.02; }
+    floaters = floaters.filter(f => f.alpha > 0);
+
+    if (shakeT > 0) shakeT--;
+    if (flashT > 0) flashT--;
+  }
+
+  // --- 描画 ---
+  function roundRectPath(x, y, w, h, r) {
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h);
+  }
+
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#4a3222'); g.addColorStop(0.6, '#352417'); g.addColorStop(1, '#211609');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    // 棚っぽい横線
+    ctx.strokeStyle = 'rgba(0,0,0,0.2)'; ctx.lineWidth = 2;
+    for (let y = 60; y < 520; y += 60) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    // カウンター
+    ctx.fillStyle = '#5a3c26'; ctx.fillRect(0, 548, W, H - 548);
+    ctx.fillStyle = '#3a2615'; ctx.fillRect(0, 548, W, 6);
+  }
+
+  function drawBean(x, y, r, golden) {
+    ctx.save();
+    ctx.fillStyle = golden ? C.gold : '#6b4226';
+    ctx.beginPath(); ctx.ellipse(x, y, r, r * 0.8, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = golden ? '#fff' : '#3a2615'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x, y - r * 0.7); ctx.quadraticCurveTo(x, y, x, y + r * 0.7); ctx.stroke();
+    ctx.restore();
+  }
+  function drawBadIcon(x, y, r) {
+    ctx.save();
+    ctx.fillStyle = '#d64f45';
+    roundRectPath(x - r, y - r * 0.7, r * 2, r * 1.4, 6); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.font = `bold ${r}px sans-serif`;
+    ctx.fillText('✕', x, y + r * 0.35);
+    ctx.restore();
+  }
+
+  function drawItem(it) {
+    if (it.type === 'bad') drawBadIcon(it.x, it.y, it.r);
+    else drawBean(it.x, it.y, it.r, it.type === 'golden');
+    if (it.type === 'golden') {
+      ctx.save(); ctx.globalAlpha = 0.7;
+      ctx.strokeStyle = C.gold; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(it.x, it.y, it.r + 5 + Math.sin(frame * 0.2) * 2, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawPlayer() {
+    const x = player.x, y = player.y;
+    ctx.save();
+    ctx.strokeStyle = C.cream; ctx.fillStyle = C.cream; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    // 頭
+    ctx.beginPath(); ctx.arc(x, y - 22, 10, 0, Math.PI * 2); ctx.fill();
+    // エプロン(体)
+    ctx.fillStyle = C.brown;
+    roundRectPath(x - 16, y - 12, 32, 26, 6); ctx.fill();
+    // 腕
+    ctx.strokeStyle = C.cream;
+    ctx.beginPath(); ctx.moveTo(x - 16, y - 4); ctx.lineTo(x - 28, y + 6); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x + 16, y - 4); ctx.lineTo(x + 28, y + 6); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawEffects() {
+    for (const p of particles) {
+      ctx.save(); ctx.globalAlpha = Math.max(0, p.alpha); ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    for (const f of floaters) {
+      ctx.save(); ctx.globalAlpha = Math.max(0, f.alpha);
+      ctx.textAlign = 'center'; ctx.font = 'bold 15px sans-serif'; ctx.fillStyle = f.color;
+      ctx.fillText(f.text, f.x, f.y);
+      ctx.restore();
+    }
+  }
+
+  function drawHUD() {
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 22px sans-serif'; ctx.fillStyle = '#fff';
+    ctx.fillText(`${score}`, 14, 34);
+    ctx.font = '10px sans-serif'; ctx.fillStyle = '#d8c3ac'; ctx.fillText('SCORE', 14, 46);
+
+    if (combo > 0) {
+      ctx.textAlign = 'right'; ctx.font = 'bold 15px sans-serif'; ctx.fillStyle = C.gold;
+      ctx.fillText(`COMBO x${combo}`, W - 14, 34);
+    }
+
+    // ライフ(カップ)
+    for (let i = 0; i < LIVES_MAX; i++) {
+      ctx.fillStyle = i < lives ? C.bad : 'rgba(255,255,255,0.2)';
+      ctx.font = '16px sans-serif'; ctx.textAlign = 'right';
+      ctx.fillText('♥', W - 14 - i * 20, 56);
+    }
+
+    const timeRatio = Math.max(0, timeLeft / ROUND_TIME);
+    ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(14, 66, W - 28, 7);
+    ctx.fillStyle = timeRatio > 0.5 ? C.good : timeRatio > 0.2 ? C.gold : C.bad;
+    ctx.fillRect(14, 66, (W - 28) * timeRatio, 7);
+  }
+
+  function drawLogoPlaceholder(x, y, r) {
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = 'rgba(255,207,122,0.7)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(255,207,122,0.7)';
+    ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('LOGO', x, y + 4);
+    ctx.restore();
+  }
+
+  function drawTitle() {
+    ctx.textAlign = 'center';
+    drawLogoPlaceholder(W / 2, 110, 34);
+    ctx.font = 'bold 13px sans-serif'; ctx.fillStyle = C.gold;
+    ctx.fillText('〇〇カフェ', W / 2, 168);
+    ctx.save();
+    ctx.font = 'bold 24px sans-serif'; ctx.fillStyle = '#fff';
+    ctx.shadowColor = C.gold; ctx.shadowBlur = 12;
+    ctx.fillText('新人バリスタ修業中！', W / 2, 200);
+    ctx.restore();
+
+    drawPlayer();
+    drawBean(W / 2 - 48, 300, 17, false);
+    drawBean(W / 2 + 10, 290, 17, false);
+    drawBadIcon(W / 2 + 56, 310, 17);
+
+    ctx.font = '12px sans-serif'; ctx.fillStyle = '#e8d5bf';
+    ctx.fillText('ドラッグしてコーヒー豆をキャッチ！', W / 2, 368);
+    ctx.fillText('クレーム（✕）は避けてね。', W / 2, 387);
+    ctx.fillStyle = '#cbb59e'; ctx.font = '11px sans-serif';
+    ctx.fillText(`ベストスコア: ${bestScore}`, W / 2, 412);
+
+    ctx.fillStyle = C.gold;
+    roundRectPath(W / 2 - 92, 440, 184, 52, 18); ctx.fill();
+    ctx.fillStyle = '#3a2615'; ctx.font = 'bold 17px sans-serif';
+    ctx.fillText('タップでスタート', W / 2, 473);
+  }
+
+  function drawOver() {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.save();
+    ctx.font = 'bold 24px sans-serif'; ctx.fillStyle = C.gold;
+    ctx.shadowColor = C.gold; ctx.shadowBlur = 14;
+    ctx.fillText(lives <= 0 ? '閉店です！' : 'TIME UP!', W / 2, 180);
+    ctx.restore();
+
+    const rank = calcRank(score);
+    ctx.save();
+    ctx.font = 'bold 66px sans-serif'; ctx.fillStyle = rank.color;
+    ctx.shadowColor = rank.color; ctx.shadowBlur = 20;
+    ctx.fillText(rank.letter, W / 2, 290);
+    ctx.restore();
+
+    ctx.font = 'bold 22px sans-serif'; ctx.fillStyle = '#fff';
+    ctx.fillText(`SCORE ${score}`, W / 2, 338);
+    ctx.font = '13px sans-serif'; ctx.fillStyle = '#e8d5bf';
+    ctx.fillText(`ベスト: ${bestScore}`, W / 2, 362);
+
+    ctx.fillStyle = C.gold;
+    roundRectPath(W / 2 - 92, 400, 184, 50, 18); ctx.fill();
+    ctx.fillStyle = '#3a2615'; ctx.font = 'bold 17px sans-serif';
+    ctx.fillText('もう一度', W / 2, 431);
+  }
+
+  function draw() {
+    ctx.save();
+    if (state === 'play' && shakeT > 0) {
+      ctx.translate(rand(-shakeT, shakeT) * 0.5, rand(-shakeT, shakeT) * 0.5);
+    }
+    drawBackground();
+
+    if (state === 'play') {
+      for (const it of items) drawItem(it);
+      drawPlayer();
+      drawEffects();
+      drawHUD();
+    } else if (state === 'title') {
+      drawTitle();
+    } else if (state === 'over') {
+      for (const it of items) drawItem(it);
+      drawPlayer();
+      drawHUD();
+      drawOver();
+    }
+
+    if (flashT > 0) {
+      ctx.globalAlpha = (flashT / 5) * 0.5;
+      ctx.fillStyle = flashColor;
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
+  function loop() {
+    if (state === 'play') update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
